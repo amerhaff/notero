@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Notero",
+  "version": "1.0.0",
+  "description": "Transcribe videos and create downloadable PDF notes",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "downloads"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_end"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Notero - Video Transcription"
+  },
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["transcriber.js"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}
