@@ -3,6 +3,17 @@ let transcriptData = null;
 let isRecording = false;
 const textProcessor = new TextProcessor();
 
+// Browser compatibility
+const browser = (function() {
+  if (typeof chrome !== 'undefined' && chrome.runtime) {
+    return chrome;
+  } else if (typeof browser !== 'undefined' && browser.runtime) {
+    return browser;
+  } else {
+    throw new Error('Extension API not available');
+  }
+})();
+
 document.addEventListener('DOMContentLoaded', function() {
   const startBtn = document.getElementById('startBtn');
   const stopBtn = document.getElementById('stopBtn');
@@ -17,37 +28,43 @@ document.addEventListener('DOMContentLoaded', function() {
   clearBtn.addEventListener('click', clearTranscript);
 
   // Check if there's existing transcript
-  chrome.storage.local.get(['transcript'], function(result) {
+  browser.storage.local.get(['transcript']).then(function(result) {
     if (result.transcript) {
       currentTranscript = result.transcript;
       updateTranscriptDisplay();
       showTranscriptControls();
     }
+  }).catch(function(error) {
+    console.error('Error retrieving stored transcript:', error);
   });
 
   async function startTranscription() {
     try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      
+      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+
       // Inject content script
-      await chrome.scripting.executeScript({
+      await browser.scripting.executeScript({
         target: { tabId: tab.id },
         files: ['content.js']
       });
 
       // Send message to start transcription
-      chrome.tabs.sendMessage(tab.id, { action: 'startTranscription' }, function(response) {
+      browser.tabs.sendMessage(tab.id, { action: 'startTranscription' }).then(function(response) {
         if (response && response.success) {
           isRecording = true;
           updateStatus('recording', 'Recording audio...');
           startBtn.style.display = 'none';
           stopBtn.style.display = 'block';
-          
+
           // Start polling for transcript updates
           pollForUpdates(tab.id);
         } else {
-          updateStatus('idle', 'Error: No video found on page');
+          const errorMsg = response && response.error ? response.error : 'No video found on page';
+          updateStatus('idle', `Error: ${errorMsg}`);
         }
+      }).catch(function(error) {
+        console.error('Error starting transcription:', error);
+        updateStatus('idle', `Error: ${error.message || 'Failed to start transcription'}`);
       });
     } catch (error) {
       console.error('Error starting transcription:', error);
@@ -57,17 +74,21 @@ document.addEventListener('DOMContentLoaded', function() {
 
   async function stopTranscription() {
     try {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      
-      chrome.tabs.sendMessage(tab.id, { action: 'stopTranscription' }, function(response) {
+      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+
+      browser.tabs.sendMessage(tab.id, { action: 'stopTranscription' }).then(function(response) {
         isRecording = false;
         updateStatus('ready', 'Transcription complete');
         startBtn.style.display = 'block';
         stopBtn.style.display = 'none';
-        
+
         if (currentTranscript) {
           showTranscriptControls();
         }
+      }).catch(function(error) {
+        console.error('Error stopping transcription:', error);
+        isRecording = false;
+        updateStatus('idle', 'Error stopping transcription');
       });
     } catch (error) {
       console.error('Error stopping transcription:', error);
@@ -77,7 +98,7 @@ document.addEventListener('DOMContentLoaded', function() {
   function pollForUpdates(tabId) {
     if (!isRecording) return;
     
-    chrome.tabs.sendMessage(tabId, { action: 'getTranscript' }, function(response) {
+    browser.tabs.sendMessage(tabId, { action: 'getTranscript' }).then(function(response) {
       if (response && response.transcript) {
         currentTranscript = response.transcript;
         transcriptData = {
@@ -88,15 +109,21 @@ document.addEventListener('DOMContentLoaded', function() {
         updateTranscriptDisplay();
         
         // Save to storage
-        chrome.storage.local.set({ 
+        browser.storage.local.set({
           transcript: currentTranscript,
-          transcriptData: transcriptData 
+          transcriptData: transcriptData
         });
       }
       
       // Continue polling if still recording
       if (isRecording) {
         setTimeout(() => pollForUpdates(tabId), 1000);
+      }
+    }).catch(function(error) {
+      console.error('Error polling for updates:', error);
+      // Continue polling even if there's an error, in case it's temporary
+      if (isRecording) {
+        setTimeout(() => pollForUpdates(tabId), 2000); // Wait a bit longer on error
       }
     });
   }
@@ -126,7 +153,7 @@ document.addEventListener('DOMContentLoaded', function() {
     
     try {
       // Get current tab info for title
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
       const pageTitle = tab.title || 'Video Transcript';
       
       // Process and structure the transcript
@@ -235,6 +262,6 @@ document.addEventListener('DOMContentLoaded', function() {
     updateStatus('idle', 'Ready to transcribe');
     
     // Clear from storage
-    chrome.storage.local.remove(['transcript']);
+    browser.storage.local.remove(['transcript']);
   }
 });

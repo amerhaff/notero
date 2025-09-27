@@ -7,48 +7,125 @@ let transcriptSegments = [];
 let startTime = null;
 
 // Initialize speech recognition
-if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  recognition = new SpeechRecognition();
-  recognition.continuous = true;
-  recognition.interimResults = true;
-  recognition.lang = 'en-US';
-  
-  recognition.onresult = function(event) {
-    let finalTranscript = '';
-    let interimTranscript = '';
-    
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      const transcriptPart = event.results[i][0].transcript;
-      if (event.results[i].isFinal) {
-        finalTranscript += transcriptPart + ' ';
-      } else {
-        interimTranscript += transcriptPart;
-      }
-    }
-    
-    if (finalTranscript) {
-      transcript += finalTranscript;
-      
-      // Add timestamp segment
-      const currentTime = startTime ? Date.now() - startTime : 0;
-      const timestamp = formatTimestamp(currentTime);
-      
-      transcriptSegments.push({
-        text: finalTranscript.trim(),
-        timestamp: timestamp,
-        time: currentTime
-      });
-    }
-  };
-  
-  recognition.onerror = function(event) {
-    console.error('Speech recognition error:', event.error);
-  };
+console.log('Notero: Content script loaded');
+console.log('Notero: Checking speech recognition support...');
+
+// Check browser compatibility
+function getBrowserInfo() {
+  const userAgent = navigator.userAgent;
+  if (userAgent.includes('Chrome') && !userAgent.includes('Edge')) {
+    return 'Chrome';
+  } else if (userAgent.includes('Firefox')) {
+    return 'Firefox';
+  } else if (userAgent.includes('Safari') && !userAgent.includes('Chrome')) {
+    return 'Safari';
+  } else if (userAgent.includes('Edge')) {
+    return 'Edge';
+  }
+  return 'Unknown';
 }
 
+const browserName = getBrowserInfo();
+console.log(`Notero: Running on ${browserName}`);
+
+// Speech recognition compatibility check
+let speechRecognitionAvailable = false;
+if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+  console.log('Notero: Speech recognition API detected');
+
+  // Firefox doesn't support Speech Recognition API
+  if (browserName === 'Firefox') {
+    console.warn('Notero: Firefox does not support Web Speech API. Microphone transcription will not work.');
+    speechRecognitionAvailable = false;
+  } else {
+    speechRecognitionAvailable = true;
+    console.log('Notero: Speech recognition supported');
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    try {
+      recognition = new SpeechRecognition();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = 'en-US';
+      console.log('Notero: Speech recognition initialized');
+
+      recognition.onresult = function(event) {
+        let finalTranscript = '';
+        let interimTranscript = '';
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const transcriptPart = event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            finalTranscript += transcriptPart + ' ';
+          } else {
+            interimTranscript += transcriptPart;
+          }
+        }
+
+        if (finalTranscript) {
+          transcript += finalTranscript;
+
+          // Add timestamp segment
+          const currentTime = startTime ? Date.now() - startTime : 0;
+          const timestamp = formatTimestamp(currentTime);
+
+          transcriptSegments.push({
+            text: finalTranscript.trim(),
+            timestamp: timestamp,
+            time: currentTime
+          });
+        }
+      };
+
+      recognition.onerror = function(event) {
+        console.error('Notero: Speech recognition error:', event.error);
+        if (event.error === 'not-allowed') {
+          console.error('Notero: Microphone permission denied');
+        } else if (event.error === 'no-speech') {
+          console.warn('Notero: No speech detected');
+        }
+      };
+
+      recognition.onend = function() {
+        console.log('Notero: Speech recognition ended');
+        isTranscribing = false;
+      };
+    } catch (error) {
+      console.error('Notero: Failed to initialize speech recognition:', error);
+      speechRecognitionAvailable = false;
+    }
+  }
+} else {
+  console.error('Notero: Speech recognition not supported in this browser');
+  speechRecognitionAvailable = false;
+}
+
+// Browser compatibility
+const browser = (function() {
+  if (typeof chrome !== 'undefined' && chrome.runtime) {
+    return chrome;
+  } else if (typeof browser !== 'undefined' && browser.runtime) {
+    return browser;
+  } else {
+    // Fallback for browsers without extension API
+    return {
+      runtime: {
+        onMessage: {
+          addListener: () => {}
+        }
+      },
+      storage: {
+        local: {
+          get: () => Promise.resolve({}),
+          set: () => Promise.resolve()
+        }
+      }
+    };
+  }
+})();
+
 // Listen for messages from popup
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+browser.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'startTranscription') {
     startTranscription().then(success => {
       sendResponse({ success });
@@ -75,27 +152,52 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
 async function startTranscription() {
   try {
+    console.log('Notero: Starting transcription...');
+
+    // Check browser compatibility first
+    if (!speechRecognitionAvailable) {
+      const errorMsg = browserName === 'Firefox'
+        ? 'Speech recognition is not supported in Firefox. Please use Chrome, Edge, or Safari.'
+        : 'Speech recognition not supported in this browser';
+      console.error('Notero:', errorMsg);
+      throw new Error(errorMsg);
+    }
+
     // Find video element
     const video = findVideoElement();
+    console.log('Notero: Video element:', video);
+
     if (!video) {
-      throw new Error('No video element found on this page');
+      console.error('Notero: No video element found');
+      throw new Error('No video element found on this page. Make sure you\'re on a page with a video player.');
     }
-    
-    // Get audio stream from the page
-    const stream = await getAudioStream();
-    
-    // Start speech recognition
-    if (recognition) {
+
+    console.log('Notero: Video found, starting speech recognition...');
+
+    // Start speech recognition (microphone-based transcription)
+    if (recognition && speechRecognitionAvailable) {
+      console.log('Notero: Speech recognition available, starting...');
       transcript = '';
       transcriptSegments = [];
       startTime = Date.now();
+
+      // Reset any previous state
+      if (isTranscribing) {
+        recognition.stop();
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+
       recognition.start();
       isTranscribing = true;
+      console.log('Notero: Speech recognition started successfully');
+    } else {
+      console.error('Notero: Speech recognition not available');
+      throw new Error('Speech recognition not supported in this browser');
     }
-    
+
     return true;
   } catch (error) {
-    console.error('Failed to start transcription:', error);
+    console.error('Notero: Failed to start transcription:', error);
     throw error;
   }
 }
@@ -112,36 +214,95 @@ function stopTranscription() {
 }
 
 function findVideoElement() {
+  console.log('Notero: Searching for video elements...');
+
   // Look for HTML5 video elements
   const videos = document.querySelectorAll('video');
-  
+  console.log(`Notero: Found ${videos.length} video elements`);
+
   // Return the first playing video, or the first video if none are playing
   for (const video of videos) {
-    if (!video.paused && !video.ended) {
+    console.log(`Notero: Video found - paused: ${video.paused}, ended: ${video.ended}, currentTime: ${video.currentTime}`);
+    if (!video.paused && !video.ended && video.currentTime >= 0) {
+      console.log('Notero: Using actively playing video');
       return video;
     }
   }
-  
-  // Check for YouTube video
+
+  // Check for YouTube video specifically
   if (window.location.hostname.includes('youtube.com')) {
-    return document.querySelector('video') || document.querySelector('.video-stream');
+    console.log('Notero: Checking YouTube selectors...');
+    const ytSelectors = [
+      'video.html5-main-video',
+      'video.video-stream',
+      '.html5-video-player video',
+      '#movie_player video',
+      'video'
+    ];
+
+    for (const selector of ytSelectors) {
+      const ytVideo = document.querySelector(selector);
+      if (ytVideo && ytVideo.tagName === 'VIDEO') {
+        console.log(`Notero: Found YouTube video with selector: ${selector}`);
+        return ytVideo;
+      }
+    }
   }
-  
+
+  // Check for Vimeo
+  if (window.location.hostname.includes('vimeo.com')) {
+    console.log('Notero: Checking Vimeo selectors...');
+    const vimeoSelectors = [
+      'video',
+      '.vp-video',
+      '.player video'
+    ];
+
+    for (const selector of vimeoSelectors) {
+      const vimeoVideo = document.querySelector(selector);
+      if (vimeoVideo && vimeoVideo.tagName === 'VIDEO') {
+        console.log(`Notero: Found Vimeo video with selector: ${selector}`);
+        return vimeoVideo;
+      }
+    }
+  }
+
   // Check for other video platforms
   const videoSelectors = [
     'video',
     '[data-testid="player-video"]', // Twitter
-    '.vp-video', // Vimeo
     '.video-player video', // Generic
-    '.player video' // Generic
+    '.player video', // Generic
+    '.video-container video', // Generic
+    'main video', // Generic
+    'article video' // Generic
   ];
-  
+
   for (const selector of videoSelectors) {
     const element = document.querySelector(selector);
-    if (element) return element;
+    if (element && element.tagName === 'VIDEO') {
+      console.log(`Notero: Found video with selector: ${selector}`);
+      return element;
+    }
   }
-  
-  return videos[0] || null;
+
+  // Return the first video found, even if not playing
+  if (videos.length > 0) {
+    console.log('Notero: Using first available video');
+    return videos[0];
+  }
+
+  console.log('Notero: No video elements found - this might be an iframe or unsupported platform');
+
+  // Check for iframes that might contain videos
+  const iframes = document.querySelectorAll('iframe');
+  if (iframes.length > 0) {
+    console.log(`Notero: Found ${iframes.length} iframe elements - video might be in embedded content`);
+    // For now, we'll return null but inform the user
+    console.log('Notero: Consider using the extension directly on the video hosting site (YouTube, Vimeo, etc.)');
+  }
+
+  return null;
 }
 
 async function getAudioStream() {
